@@ -1,0 +1,22 @@
+[package]
+name = "endlesslo-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "EndlessLo radio scheduler, QuaAudio lossless cache, dual-deck crossfade DSP, and acemusic-mlx bridge"
+
+[lib]
+name = "endlesslo_core"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+acemusic-mlx = { path = "../../vendor/acemusic-mlx/crates/acemusic-mlx" }
+quaaudio = { git = "https://github.com/QuaDevTeam/QuaAudio.git", rev = "041092a838df033d62ddee4c6f538dd0fe5cf16f", default-features = false }
+cpal = "0.15"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"
+dirs = "6"
+thiserror = "2"
