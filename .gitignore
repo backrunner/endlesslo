@@ -1,0 +1,50 @@
+# macOS, Xcode and SwiftPM
+.DS_Store
+._*
+/.build/
+/.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcresult/
+*.xcarchive/
+
+# Rust, packaged apps and local test output. Keep Cargo.lock in Git.
+/target/
+/dist/
+*.app/
+*.dSYM/
+*.dmg
+*.log
+/snapshots/
+/quality/
+
+# Local settings, signing identities and agent work notes
+/.agents/
+/.codex/
+/.claude/
+/.idea/
+/.vscode/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+*.p12
+*.mobileprovision
+*.provisionprofile
+
+# Optional local SDK, model downloads and generated library
+/vendor/mlx-sdk/
+/models/
+/flash/
+.endlesslo-*/
+*.safetensors
+tokenizer.json
+*.metallib
+*.dylib
+*.sqlite3
+*.sqlite3-*
+*.qaa
+*.wav
