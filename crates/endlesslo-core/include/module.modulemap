@@ -1,0 +1,4 @@
+module EndlessLoCore {
+    header "endlesslo_core.h"
+    export *
+}
