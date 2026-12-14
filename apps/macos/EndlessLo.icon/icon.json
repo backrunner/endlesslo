@@ -1,0 +1,15 @@
+{
+  "fill": { "solid": "srgb:0.06,0.08,0.20,1" },
+  "groups": [
+    {
+      "name": "EndlessLo",
+      "layers": [
+        { "name": "Dusk", "image-name": "Dusk.png", "glass": false }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0 },
+      "specular": false,
+      "translucency": { "enabled": false, "value": 0 }
+    }
+  ],
+  "supported-platforms": { "squares": "shared" }
+}
