@@ -3,15 +3,23 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT_DIR"
+source scripts/release_env.sh
+configure_signing
+if [[ "$NOTARIZE" == "1" ]]; then
+    configure_notary
+fi
 
 if [[ ! -f vendor/acemusic-mlx/crates/acemusic-mlx/Cargo.toml ]]; then
     echo "Missing acemusic-mlx. Run git submodule update --init --recursive first." >&2
     exit 1
 fi
 
-echo "==> [1/4] Building Rust endlesslo-core (--release)..."
-cargo build --release --locked
+if [[ "${SKIP_CARGO:-0}" != "1" ]]; then
+    echo "==> [1/4] Building Rust endlesslo-core (--release)..."
+    cargo build --release --locked
+fi
 CORE_LIB="$ROOT_DIR/target/release/libendlesslo_core.dylib"
+[[ -f "$CORE_LIB" ]] || release_fail "Missing $CORE_LIB"
 
 # Use the exact SDK selected by acemusic-mlx and recorded by the core's build.rs.
 MLX_LIB_DIR="$(otool -l "$CORE_LIB" | sed -n 's/^ *path \(\/.*\) (offset [0-9]*)$/\1/p' |
@@ -26,25 +34,36 @@ if [[ -z "$MLX_LIB_DIR" || ! -f "$MLX_LIB_DIR/mlx.metallib" ]]; then
     exit 1
 fi
 
-echo "==> [2/4] Building Swift EndlessLo (-c release)..."
-swift build -c release
+if [[ "${SKIP_SWIFT:-0}" != "1" ]]; then
+    echo "==> [2/4] Building Swift EndlessLo (-c release)..."
+    swift build -c release
+fi
 SWIFT_BIN_DIR="$(swift build -c release --show-bin-path)"
 SWIFT_EXEC="$SWIFT_BIN_DIR/EndlessLo"
+[[ -x "$SWIFT_EXEC" ]] || release_fail "Missing $SWIFT_EXEC"
 
-APP_DIR="$ROOT_DIR/dist/EndlessLo.app"
-CONTENTS_DIR="$APP_DIR/Contents"
+mkdir -p "$ROOT_DIR/dist" "$ROOT_DIR/.build"
+STAGE_PARENT="$(mktemp -d "$ROOT_DIR/dist/.package.XXXXXX")"
+trap 'rm -rf "$STAGE_PARENT"' EXIT
+
+STAGE_APP="$STAGE_PARENT/EndlessLo.app"
+CONTENTS_DIR="$STAGE_APP/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
-echo "==> [3/4] Packaging macOS bundle at $APP_DIR..."
-rm -rf "$APP_DIR"
+echo "==> [3/4] Packaging macOS bundle (version $VERSION, build $BUILD_NUMBER)..."
 mkdir -p "$MACOS_DIR" "$FRAMEWORKS_DIR" "$RESOURCES_DIR"
 
 cp "$SWIFT_EXEC" "$MACOS_DIR/EndlessLo"
-cp "$CORE_LIB" "$MLX_LIB_DIR/libmlx.dylib" "$MLX_LIB_DIR/mlx.metallib" "$FRAMEWORKS_DIR/"
+cp "$CORE_LIB" "$MLX_LIB_DIR/libmlx.dylib" "$FRAMEWORKS_DIR/"
+# Keep mlx.metallib in Resources so codesign seals it in CodeResources without
+# fragile xattr-based generic signatures in Contents/Frameworks, while preserving
+# MLX's lookup beside libmlx.dylib via a relative symlink.
+cp "$MLX_LIB_DIR/mlx.metallib" "$RESOURCES_DIR/mlx.metallib"
+ln -s "../Resources/mlx.metallib" "$FRAMEWORKS_DIR/mlx.metallib"
 # Homebrew ships read-only files. Only modify our copies for relocation and signing.
-chmod u+w "$FRAMEWORKS_DIR"/*
+chmod u+w "$FRAMEWORKS_DIR"/*.dylib "$RESOURCES_DIR/mlx.metallib"
 cp LICENSE NOTICE "$RESOURCES_DIR/"
 
 # Keep development search paths out of the signed bundle.
@@ -68,16 +87,17 @@ fi
 MIN_OS="$(otool -arch arm64 -l "$MACOS_DIR/EndlessLo" "$FRAMEWORKS_DIR"/*.dylib |
     awk '$1 == "minos" { print $2 }' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
 if [[ -z "$MIN_OS" ]]; then
-    echo "Cannot determine the minimum macOS version for this build." >&2
-    exit 1
+    release_fail "Cannot determine the minimum macOS version for this build."
 fi
 
+ICON_PARTIAL_PLIST="$STAGE_PARENT/icon-info.plist"
 xcrun actool apps/macos/EndlessLo.icon --compile "$RESOURCES_DIR" \
     --platform macosx --target-device mac --minimum-deployment-target 14.0 \
-    --app-icon EndlessLo --output-partial-info-plist "$ROOT_DIR/.build/icon-info.plist" \
+    --app-icon EndlessLo --output-partial-info-plist "$ICON_PARTIAL_PLIST" \
     --output-format human-readable-text --warnings --notices
 
-cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
+SHORT_VERSION="${VERSION%%-*}"
+cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -104,11 +124,13 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${SHORT_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
+    <key>EndlessLoReleaseVersion</key>
+    <string>${VERSION}</string>
     <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
+    <string>${MIN_OS}</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
@@ -116,17 +138,47 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-/usr/libexec/PlistBuddy -c "Merge .build/icon-info.plist" "$CONTENTS_DIR/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $MIN_OS" "$CONTENTS_DIR/Info.plist"
+/usr/libexec/PlistBuddy -c "Merge $ICON_PARTIAL_PLIST" "$CONTENTS_DIR/Info.plist"
 
-echo "==> [4/4] Ad-hoc codesigning EndlessLo.app..."
-if [[ -n "$(find "$APP_DIR" \( -name '*.safetensors' -o -name 'tokenizer.json' \) -print -quit)" ]]; then
-    echo "Model files must remain outside the app bundle." >&2
+if [[ -n "$(find "$STAGE_APP" \( -name '*.safetensors' -o -name 'tokenizer.json' \) -print -quit)" ]]; then
+    release_fail "Model files must remain outside the app bundle."
+fi
+
+echo "==> [4/4] Signing EndlessLo.app ($SIGN_IDENTITY)..."
+xattr -cr "$STAGE_APP"
+
+SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+    SIGN_ARGS=(--force --options runtime --timestamp --sign "$SIGN_IDENTITY")
+fi
+
+# Sign nested Mach-O libraries bottom-up before signing the enclosing app bundle.
+for lib in "$FRAMEWORKS_DIR/libjaccl.dylib" "$FRAMEWORKS_DIR/libmlx.dylib" "$FRAMEWORKS_DIR/libendlesslo_core.dylib"; do
+    if [[ -f "$lib" ]]; then
+        codesign "${SIGN_ARGS[@]}" "$lib"
+    fi
+done
+codesign "${SIGN_ARGS[@]}" "$STAGE_APP"
+
+verify_signature "$STAGE_APP" app
+
+if [[ "$NOTARIZE" == "1" ]]; then
+    scripts/notarize.sh "$STAGE_APP"
+fi
+
+scripts/verify_app.sh "$STAGE_APP"
+
+APP_DIR="$ROOT_DIR/dist/EndlessLo.app"
+BACKUP_APP="$STAGE_PARENT/EndlessLo.previous.app"
+if [[ -e "$APP_DIR" ]]; then
+    mv "$APP_DIR" "$BACKUP_APP"
+fi
+if ! mv "$STAGE_APP" "$APP_DIR"; then
+    if [[ -e "$BACKUP_APP" ]]; then mv "$BACKUP_APP" "$APP_DIR"; fi
     exit 1
 fi
-codesign --force --deep --sign - "$APP_DIR"
-codesign --verify --deep --strict "$APP_DIR"
 
-echo "Done! Built: $APP_DIR (macOS $MIN_OS or later)"
+echo "Done! Built: $APP_DIR (version $VERSION, build $BUILD_NUMBER, macOS $MIN_OS+)"
+echo "  Signed with:     $SIGN_IDENTITY"
 echo "  Tray mode:       open \"$APP_DIR\""
-echo "  Standalone mode: \"$MACOS_DIR/EndlessLo\" --window"
+echo "  Standalone mode: \"$APP_DIR/Contents/MacOS/EndlessLo\" --window"

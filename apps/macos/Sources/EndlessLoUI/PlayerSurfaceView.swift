@@ -80,6 +80,7 @@ public struct PlayerSurfaceView: View {
                         LibrarySheet(viewModel: viewModel, metrics: metrics, onClose: { setDrawer(nil) })
                     case .settings:
                         SettingsSheet(viewModel: viewModel, controller: viewModel.generation,
+                                      updater: viewModel.updater, isStandaloneWindow: isWindow,
                                       metrics: metrics, onClose: { setDrawer(nil) })
                     }
                 }
@@ -197,6 +198,20 @@ public struct PlayerSurfaceView: View {
         }
         settings.keyEquivalent = ","
         menu.addItem(settings)
+
+        if let readyVersion = viewModel.updater.readyVersion {
+            menu.addItem(ActionMenuItem(
+                title: GenerationLabel.restartMenuItem(version: readyVersion, language: lang)
+            ) {
+                Task { await viewModel.updater.install(reopenStandaloneWindow: isWindow) }
+            })
+        } else if let availableVersion = viewModel.updater.availableVersion {
+            menu.addItem(ActionMenuItem(
+                title: GenerationLabel.availableMenuItem(version: availableVersion, language: lang)
+            ) {
+                setDrawer(.settings)
+            })
+        }
 
         menu.addItem(.separator())
 

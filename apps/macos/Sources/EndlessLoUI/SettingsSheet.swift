@@ -5,6 +5,9 @@ enum GenerationLabel {
     case settings, model, download, license, pause, resume, retry, space, busy, failed, ready
     case signIn, signingIn, credits, loginFailed, disconnect, cancel, once, continuous
     case confirm, details, local, working, active, fallback, outOfCredits
+    case updates, checkUpdates, checkingUpdates, upToDate, updateAvailable, updateReady
+    case restartToUpdate, installingUpdate, releaseNotes, autoDownloadUpdates
+    case channelStable, channelBeta, checksDaily, installToCheck, checkedRecently
 
     func text(_ language: AppLanguage) -> String {
         func localized(_ zh: String, _ en: String, _ ja: String, _ ko: String) -> String {
@@ -46,6 +49,39 @@ enum GenerationLabel {
         case .active: return localized("已开启连续生成", "Continuous generation on", "連続生成中", "연속 생성 중")
         case .fallback: return localized("服务不可用，已切回本地", "Unavailable. Using local generation.", "利用不可。ローカルに切替", "사용 불가 · 로컬 사용 중")
         case .outOfCredits: return localized("点数不足，已切回本地", "Low credits. Using local generation.", "残高不足。ローカルに切替", "크레딧 부족 · 로컬 사용 중")
+        case .updates: return localized("软件更新", "Updates", "アップデート", "업데이트")
+        case .checkUpdates: return localized("检查更新", "Check", "確認", "확인")
+        case .checkingUpdates: return localized("检查中…", "Checking…", "確認中…", "확인 중…")
+        case .upToDate: return localized("已是最新版本", "Up to date", "最新バージョンです", "최신 버전입니다")
+        case .updateAvailable: return localized("发现新版本", "Update available", "新しいバージョン", "새 버전 있음")
+        case .updateReady: return localized("更新已就绪", "Ready to install", "準備完了", "설치 준비됨")
+        case .restartToUpdate: return localized("重启更新", "Restart", "再起動して更新", "재시작하여 업데이트")
+        case .installingUpdate: return localized("正在更新…", "Installing…", "更新中…", "설치 중…")
+        case .releaseNotes: return localized("说明", "Notes", "詳細", "정보")
+        case .autoDownloadUpdates: return localized("自动下载更新", "Download automatically", "自動ダウンロード", "자동 다운로드")
+        case .channelStable: return localized("正式版", "Stable", "安定版", "정식")
+        case .channelBeta: return localized("Beta", "Beta", "Beta", "Beta")
+        case .checksDaily: return localized("每天自动检查", "Checks daily", "毎日自動確認", "매일 자동 확인")
+        case .installToCheck: return localized("需安装到应用程序", "Install in Applications", "アプリフォルダで利用可", "응용 프로그램 설치 필요")
+        case .checkedRecently: return localized("刚刚检查过，请稍候", "Checked recently", "先ほど確認しました", "방금 확인했습니다")
+        }
+    }
+
+    static func restartMenuItem(version: String, language: AppLanguage) -> String {
+        switch language {
+        case .zh: return "重启并更新至 \(version)"
+        case .en: return "Restart to Update to \(version)"
+        case .ja: return "\(version) に再起動して更新"
+        case .ko: return "\(version)(으)로 재시작하여 업데이트"
+        }
+    }
+
+    static func availableMenuItem(version: String, language: AppLanguage) -> String {
+        switch language {
+        case .zh: return "发现新版本 \(version)…"
+        case .en: return "Update \(version) Available…"
+        case .ja: return "新しいバージョン \(version)…"
+        case .ko: return "새 버전 \(version) 사용 가능…"
         }
     }
 }
@@ -54,6 +90,8 @@ enum GenerationLabel {
 struct SettingsSheet: View {
     @ObservedObject var viewModel: RadioViewModel
     @ObservedObject var controller: GenerationController
+    @ObservedObject var updater: AppUpdater
+    let isStandaloneWindow: Bool
     let metrics: SurfaceMetrics
     let onClose: () -> Void
 
@@ -71,24 +109,26 @@ struct SettingsSheet: View {
                     .padding(.trailing, -6)
             }
             .padding(.top, metrics.margin - 9)
+            .padding(.bottom, 6)
 
-            Spacer(minLength: 6)
-            model
-            Spacer(minLength: 6)
-            Hairline()
-            Spacer(minLength: 6)
-            suno
-            Spacer(minLength: 6)
-            Hairline()
-            Spacer(minLength: 6)
-            language
-            Spacer(minLength: 4)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 7) {
+                    model
+                    Hairline()
+                    suno
+                    Hairline()
+                    updates
+                    Hairline()
+                    language
+                }
+                .padding(.vertical, 2)
+            }
         }
         .font(Typeface.text(13))
         .foregroundStyle(Ink.strong)
         .lineLimit(1)
         .padding(.horizontal, metrics.margin)
-        .padding(.bottom, 6)
+        .padding(.bottom, 8)
     }
 
     private var model: some View {
@@ -157,6 +197,127 @@ struct SettingsSheet: View {
                 }
             }
         }
+    }
+
+    private var updates: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                Text(GenerationLabel.updates.text(lang))
+                Text("v\(updater.currentVersion)")
+                    .font(Typeface.figures(11))
+                    .foregroundStyle(Ink.faint)
+                Spacer()
+                switch updater.state {
+                case .checking:
+                    caption(GenerationLabel.checkingUpdates.text(lang))
+                case .available:
+                    action(.download, updater.download)
+                case .downloading:
+                    caption(GenerationLabel.download.text(lang))
+                case .ready:
+                    action(.restartToUpdate) {
+                        Task { await updater.install(reopenStandaloneWindow: isStandaloneWindow) }
+                    }
+                case .installing:
+                    caption(GenerationLabel.installingUpdate.text(lang))
+                case .failed:
+                    if updater.canCheck {
+                        action(.retry) { updater.check(manual: true) }
+                    } else {
+                        caption("—")
+                    }
+                default:
+                    if updater.canCheck {
+                        action(.checkUpdates) { updater.check(manual: true) }
+                    } else {
+                        caption("—")
+                    }
+                }
+            }.frame(height: 24)
+
+            if case .downloading(_, let progress) = updater.state {
+                HStack(spacing: 12) {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Hairline()
+                            Hairline(color: Ink.strong).frame(width: proxy.size.width * progress)
+                        }
+                    }.frame(height: 1)
+                    caption("\(Int(progress * 100))%").monospacedDigit()
+                }.frame(height: 21)
+            } else {
+                HStack(spacing: 10) {
+                    caption(updateStatusText)
+                    Spacer(minLength: 4)
+                    if let url = updater.releaseURL {
+                        action(.releaseNotes) { NSWorkspace.shared.open(url) }
+                    }
+                    Button(action: chooseUpdateChannel) {
+                        HStack(spacing: 4) {
+                            Text(channelTitle(updater.channel))
+                            Image(systemName: "chevron.down").font(Typeface.text(8.5, .medium))
+                        }
+                        .font(Typeface.text(11.5))
+                        .foregroundStyle(Ink.muted)
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .disabled(updater.state == .installing)
+                }.frame(height: 21)
+            }
+        }
+    }
+
+    private var updateStatusText: String {
+        switch updater.state {
+        case .idle:
+            return updater.isAvailableInCurrentBuild
+                ? GenerationLabel.checksDaily.text(lang)
+                : GenerationLabel.installToCheck.text(lang)
+        case .checking:
+            return GenerationLabel.checkingUpdates.text(lang)
+        case .current:
+            return GenerationLabel.upToDate.text(lang)
+        case .available(let version):
+            return "\(GenerationLabel.updateAvailable.text(lang)) · \(version)"
+        case .downloading(let version, _):
+            return version
+        case .ready(let version):
+            return "\(version) · \(GenerationLabel.updateReady.text(lang))"
+        case .installing:
+            return GenerationLabel.installingUpdate.text(lang)
+        case .recentlyChecked:
+            return GenerationLabel.checkedRecently.text(lang)
+        case .failed(let error):
+            return error.message(in: lang)
+        }
+    }
+
+    private func channelTitle(_ channel: AppUpdateChannel) -> String {
+        switch channel {
+        case .stable: return GenerationLabel.channelStable.text(lang)
+        case .beta: return GenerationLabel.channelBeta.text(lang)
+        }
+    }
+
+    private func chooseUpdateChannel() {
+        let menu = NSMenu()
+        for ch in AppUpdateChannel.allCases {
+            let item = ActionMenuItem(title: channelTitle(ch)) { [weak updater] in
+                updater?.setChannel(ch)
+            }
+            item.state = updater.channel == ch ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let autoItem = ActionMenuItem(title: GenerationLabel.autoDownloadUpdates.text(lang)) { [weak updater] in
+            guard let updater else { return }
+            updater.setAutomaticallyDownloads(!updater.automaticallyDownloads)
+        }
+        autoItem.state = updater.automaticallyDownloads ? .on : .off
+        menu.addItem(autoItem)
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
     private var language: some View {

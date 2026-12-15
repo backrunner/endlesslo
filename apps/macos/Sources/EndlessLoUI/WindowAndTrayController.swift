@@ -244,6 +244,24 @@ public final class WindowAndTrayController: NSObject, NSWindowDelegate {
         settings.target = self
         menu.addItem(settings)
 
+        if let readyVersion = viewModel.updater.readyVersion {
+            let updateItem = NSMenuItem(
+                title: GenerationLabel.restartMenuItem(version: readyVersion, language: lang),
+                action: #selector(menuInstallUpdate),
+                keyEquivalent: ""
+            )
+            updateItem.target = self
+            menu.addItem(updateItem)
+        } else if let availableVersion = viewModel.updater.availableVersion {
+            let updateItem = NSMenuItem(
+                title: GenerationLabel.availableMenuItem(version: availableVersion, language: lang),
+                action: #selector(openSettings),
+                keyEquivalent: ""
+            )
+            updateItem.target = self
+            menu.addItem(updateItem)
+        }
+
         let langSubmenu = NSMenu()
         for (idx, pref) in LanguagePreference.allCases.enumerated() {
             let item = NSMenuItem(
@@ -286,6 +304,11 @@ public final class WindowAndTrayController: NSObject, NSWindowDelegate {
         } else if trayPanel?.isVisible != true {
             showTrayPanel()
         }
+    }
+
+    @objc private func menuInstallUpdate() {
+        let reopenWindow = standaloneWindow?.isVisible == true
+        Task { await viewModel.updater.install(reopenStandaloneWindow: reopenWindow) }
     }
 
     @objc private func menuSelectLanguage(_ sender: NSMenuItem) {

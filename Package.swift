@@ -17,6 +17,7 @@ let sharedLinkerSettings: [LinkerSetting] = [
     .linkedFramework("Metal"),
     .linkedFramework("MetalKit"),
     .linkedFramework("QuartzCore"),
+    .linkedFramework("Security"),
 ]
 
 let package = Package(

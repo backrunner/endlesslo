@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Build, test, and package macOS (arm64)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Select Xcode 26
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install MLX SDK
+        run: brew install mlx
+
+      - name: Check Rust formatting, lint, and tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --release --locked
+
+      - name: Build release core library and run Swift tests
+        run: |
+          cargo build --release --locked
+          swift test
+
+      - name: Run packaging script unit tests
+        run: python3 -m unittest discover -s scripts/tests -v
+
+      - name: Build and verify ad-hoc app and DMG
+        env:
+          SKIP_CARGO: '1'
+        run: |
+          scripts/package_dmg.sh
+          dist/EndlessLo.app/Contents/MacOS/EndlessLo --smoke-check

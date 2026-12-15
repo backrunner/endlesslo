@@ -8,6 +8,8 @@ xcuserdata/
 *.xcuserstate
 *.xcresult/
 *.xcarchive/
+__pycache__/
+*.pyc
 
 # Rust, packaged apps and local test output. Keep Cargo.lock in Git.
 /target/

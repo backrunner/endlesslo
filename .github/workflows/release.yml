@@ -1,0 +1,416 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag, e.g. v0.1.0 or v0.1.0-beta.1'
+        required: true
+        type: string
+      channel:
+        description: 'Release channel (auto derives it from the tag version)'
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - stable
+          - beta
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-release:
+    name: Resolve release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      channel: ${{ steps.release.outputs.channel }}
+      build_number: ${{ steps.release.outputs.build_number }}
+    steps:
+      - name: Validate release tag and channel
+        id: release
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'auto' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?$ ]]; then
+            echo '::error::Expected vX.Y.Z or vX.Y.Z-beta.N.'
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          channel="$INPUT_CHANNEL"
+          if [[ "$channel" == "auto" ]]; then
+            if [[ "$version" == *-beta.* ]]; then
+              channel="beta"
+            else
+              channel="stable"
+            fi
+          fi
+          if [[ "$channel" == "stable" && "$version" == *-* ]]; then
+            echo "::error::Stable releases cannot use a prerelease version: $version."
+            exit 1
+          fi
+          if [[ "$channel" == "beta" && "$version" != *-beta.* ]]; then
+            echo "::error::Beta releases must use a -beta.N version: $version."
+            exit 1
+          fi
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "version=$version"
+            echo "channel=$channel"
+            echo "build_number=${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          } >> "$GITHUB_OUTPUT"
+
+  macos:
+    name: Sign and notarize macOS DMG (arm64)
+    needs: resolve-release
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          # Manual dispatch accepts a tag, never an arbitrary branch.
+          ref: refs/tags/${{ needs.resolve-release.outputs.tag }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Select Xcode 26
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Validate signing and notarization secrets
+        env:
+          RELEASE: '1'
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+          BUILD_NUMBER: ${{ needs.resolve-release.outputs.build_number }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE || secrets.CSC_LINK }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD || secrets.CSC_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: scripts/validate_release_secrets.sh
+
+      # This action uses a temporary keychain and deletes it in its post step.
+      - name: Import Developer ID certificate
+        uses: apple-actions/import-codesign-certs@v3
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE || secrets.CSC_LINK }}
+          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD || secrets.CSC_KEY_PASSWORD }}
+
+      - name: Prepare notarization credentials and verify access
+        shell: bash
+        env:
+          RELEASE: '1'
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+          BUILD_NUMBER: ${{ needs.resolve-release.outputs.build_number }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${APPLE_API_KEY_ID}" && -n "${APPLE_API_ISSUER}" && -n "${APPLE_API_KEY_BASE64}" ]]; then
+            api_key_path="${RUNNER_TEMP}/AuthKey_${APPLE_API_KEY_ID}.p8"
+            printf '%s' "${APPLE_API_KEY_BASE64}" | base64 -D > "${api_key_path}"
+            chmod 600 "${api_key_path}"
+            if ! grep -q 'BEGIN PRIVATE KEY' "${api_key_path}"; then
+              echo '::error::APPLE_API_KEY_BASE64 is not a valid base64-encoded .p8 key.'
+              exit 1
+            fi
+            {
+              echo "APPLE_API_KEY=${APPLE_API_KEY_ID}"
+              echo "APPLE_API_ISSUER=${APPLE_API_ISSUER}"
+              echo "APPLE_API_KEY_PATH=${api_key_path}"
+            } >> "$GITHUB_ENV"
+            export APPLE_API_KEY="${APPLE_API_KEY_ID}"
+            export APPLE_API_ISSUER="${APPLE_API_ISSUER}"
+            export APPLE_API_KEY_PATH="${api_key_path}"
+          fi
+          source scripts/release_env.sh
+          configure_signing
+          configure_notary
+          xcrun notarytool history "${NOTARY_ARGS[@]}" --output-format json >/dev/null
+
+      - name: Install MLX SDK
+        run: brew install mlx
+
+      - name: Stamp workspace version
+        run: python3 scripts/set_version.py "${{ needs.resolve-release.outputs.version }}" --sync-lock
+
+      - name: Run Rust, Swift, and packaging tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --release --locked
+          cargo build --release --locked
+          swift test
+          python3 -m unittest discover -s scripts/tests -v
+
+      - name: Build, sign, notarize, staple, and verify app and DMG
+        env:
+          RELEASE: '1'
+          SKIP_CARGO: '1'
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+          BUILD_NUMBER: ${{ needs.resolve-release.outputs.build_number }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: scripts/package_dmg.sh
+
+      - name: Verify notarized update replacement and relaunch
+        env:
+          RELEASE: '1'
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+          BUILD_NUMBER: ${{ needs.resolve-release.outputs.build_number }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: scripts/test_update_installation.sh
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: endlesslo-macos-${{ needs.resolve-release.outputs.tag }}
+          path: |
+            dist/EndlessLo-${{ needs.resolve-release.outputs.version }}-arm64.dmg
+            dist/EndlessLo-${{ needs.resolve-release.outputs.version }}-arm64.dmg.sha256
+            dist/EndlessLo-update.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Apple notarization reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notary-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/notary/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Clean up signing material
+        if: always()
+        shell: bash
+        run: find "${RUNNER_TEMP}" -maxdepth 1 -type f -name 'AuthKey_*.p8' -delete
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - resolve-release
+      - macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: endlesslo-macos-${{ needs.resolve-release.outputs.tag }}
+          path: artifacts
+
+      - name: Create or update draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+          CHANNEL: ${{ needs.resolve-release.outputs.channel }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum --check --strict ./*.sha256
+          if draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [[ "$draft" != "true" ]]; then
+              echo '::error::Refusing to overwrite an already published release.'
+              exit 1
+            fi
+          else
+            flags=(--draft --verify-tag --generate-notes --title "EndlessLo $RELEASE_TAG")
+            if [[ "$CHANNEL" != "stable" ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" "${flags[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" \
+            "./EndlessLo-${VERSION}-arm64.dmg" \
+            "./EndlessLo-${VERSION}-arm64.dmg.sha256" \
+            "./EndlessLo-update.json" \
+            --clobber
+
+      - name: Verify uploaded assets and publish release
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+          CHANNEL: ${{ needs.resolve-release.outputs.channel }}
+        with:
+          script: |
+            const tag = process.env.RELEASE_TAG;
+            const version = process.env.VERSION;
+            const channel = process.env.CHANNEL;
+            const repo = { owner: context.repo.owner, repo: context.repo.repo };
+            let release;
+            for (let attempt = 0; attempt < 5; attempt += 1) {
+              const releases = await github.paginate(github.rest.repos.listReleases, {
+                ...repo,
+                per_page: 100,
+              });
+              release = releases.find((entry) => entry.tag_name === tag);
+              if (release) break;
+              if (attempt === 4) {
+                core.setFailed(`No release found for ${tag}`);
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 5000));
+            }
+            if (!release.draft) {
+              core.setFailed(`${tag} is already published`);
+              return;
+            }
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
+              ...repo,
+              release_id: release.id,
+              per_page: 100,
+            });
+            const expected = [
+              `EndlessLo-${version}-arm64.dmg`,
+              `EndlessLo-${version}-arm64.dmg.sha256`,
+              'EndlessLo-update.json',
+            ];
+            for (const name of expected) {
+              if (!assets.some((asset) => asset.name === name && asset.state === 'uploaded')) {
+                core.setFailed(`Missing uploaded release asset ${name}`);
+                return;
+              }
+            }
+            await github.rest.repos.updateRelease({
+              ...repo,
+              release_id: release.id,
+              draft: false,
+              prerelease: channel !== 'stable',
+              make_latest: channel === 'stable' ? 'true' : 'false',
+            });
+
+  update-homebrew-tap:
+    name: Update Homebrew tap
+    needs:
+      - resolve-release
+      - publish-release
+    if: needs.resolve-release.outputs.channel == 'stable'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: endlesslo-macos-${{ needs.resolve-release.outputs.tag }}
+          path: artifacts
+
+      - name: Generate Casks/endlesslo.rb
+        env:
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          DMG_SHA="$(sha256sum "artifacts/EndlessLo-${VERSION}-arm64.dmg" | awk '{print $1}')"
+          MACOS_DEP="$(python3 - artifacts/EndlessLo-update.json <<'PY'
+          import json, sys
+          manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+          major = int(manifest["minimumSystemVersion"].split(".")[0])
+          names = {14: ":sonoma", 15: ":sequoia", 26: ":tahoe"}
+          symbol = names.get(major)
+          if symbol:
+              print(f'  depends_on macos: ">= {symbol}"')
+          else:
+              print('  depends_on macos: ">= :sonoma"')
+          PY
+          )"
+          mkdir -p Casks
+          cat <<EOF > Casks/endlesslo.rb
+          cask "endlesslo" do
+            version "${VERSION}"
+            sha256 "${DMG_SHA}"
+
+            url "https://github.com/backrunner/endlesslo/releases/download/v#{version}/EndlessLo-#{version}-arm64.dmg"
+            name "EndlessLo"
+            desc "Local AI-powered instrumental Lo-Fi radio for the macOS menu bar"
+            homepage "https://github.com/backrunner/endlesslo"
+
+            livecheck do
+              url :url
+              strategy :github_latest
+            end
+
+            auto_updates true
+            depends_on arch: :arm64
+          ${MACOS_DEP}
+
+            app "EndlessLo.app"
+
+            zap trash: [
+              "~/Library/Application Support/EndlessLo",
+              "~/Library/Caches/studio.endlesslo.macos",
+              "~/Library/Preferences/studio.endlesslo.macos.plist",
+            ]
+          end
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: homebrew-cask
+          path: Casks/endlesslo.rb
+
+      - name: Push Casks/endlesslo.rb to personal Homebrew tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'backrunner/homebrew-tap' }}
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TAP_TOKEN" ]]; then
+            echo "::warning title=Homebrew tap push skipped::Set HOMEBREW_TAP_TOKEN secret (PAT with contents:write on ${TAP_REPO}) to auto-update Casks/endlesslo.rb."
+            exit 0
+          fi
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/${TAP_REPO}.git" tap-repo
+          mkdir -p tap-repo/Casks
+          cp Casks/endlesslo.rb tap-repo/Casks/endlesslo.rb
+          cd tap-repo
+          if git diff --quiet -- Casks/endlesslo.rb && [[ -z "$(git ls-files --others --exclude-standard Casks/endlesslo.rb)" ]]; then
+            echo "Homebrew cask in ${TAP_REPO} is already up to date."
+            exit 0
+          fi
+          git config user.name "BackRunner"
+          git config user.email "dev@backrunner.top"
+          git config commit.gpgsign false
+          git add Casks/endlesslo.rb
+          git commit -m "chore(endlesslo): update cask to v${VERSION}"
+          git push origin HEAD

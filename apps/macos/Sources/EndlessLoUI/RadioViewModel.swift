@@ -252,17 +252,19 @@ public final class RadioViewModel: ObservableObject {
     public let shaderState = ShaderLiveState()
 
     let generation: GenerationController
+    public let updater: AppUpdater
     private var engine: OpaquePointer?
     private var pollTimer: Timer?
     private var isSurfaceVisible: Bool = true
 
-    public init(dataDirectory: String? = nil, modelsDirectory: String? = nil) {
+    public init(dataDirectory: String? = nil, modelsDirectory: String? = nil, enableUpdater: Bool = true) {
         let engPtr: OpaquePointer? = Self.createEngine(
             dataDir: dataDirectory,
             modelsDir: modelsDirectory
         )
         self.engine = engPtr
         generation = GenerationController(engine: engPtr, modelsDirectory: modelsDirectory)
+        updater = AppUpdater(preview: !enableUpdater)
         loadStations()
         pollOnce()
         refreshLikedTracks()
@@ -270,6 +272,7 @@ public final class RadioViewModel: ObservableObject {
     }
 
     public func shutdown() {
+        updater.shutdown()
         generation.shutdown()
         pollTimer?.invalidate()
         pollTimer = nil
