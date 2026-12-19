@@ -192,7 +192,7 @@ fn all_stations_use_full_length_promotable_streams() {
             let plan = Plan::new(idx, &Budget::default(), true, None);
             let request = plan.request();
             assert!(!request.streaming_first_chunk);
-            assert_eq!((request.steps, request.cfg_scale), (15, 1.0));
+            assert_eq!((request.steps, request.cfg_scale), (16, 1.0));
             assert_eq!(request.duration_seconds, plan.recipe.duration_seconds);
             assert!((120.0..=180.0).contains(&request.duration_seconds));
             assert_eq!(request.time_signature, Some((4, 4)));

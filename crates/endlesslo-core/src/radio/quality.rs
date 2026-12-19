@@ -9,7 +9,7 @@ pub(super) struct Quality {
 }
 
 const BASE: Quality = Quality {
-    steps: 15,
+    steps: 16,
     cfg: 1.0,
 };
 const OPTIONS: [Quality; 5] = [
@@ -23,20 +23,20 @@ const OPTIONS: [Quality; 5] = [
         cfg: 1.0,
     },
     Quality {
-        steps: 32,
-        cfg: 1.0,
+        steps: 16,
+        cfg: 1.25,
     },
     Quality {
-        steps: 32,
+        steps: 24,
         cfg: 1.25,
     },
 ];
 
 impl Quality {
     fn evaluations(self) -> f64 {
-        // Midpoint startup takes two evaluations. Any CFG > 1 runs
-        // the backbone again with null conditioning at *every* evaluation.
-        (self.steps + 1) as f64 * if self.cfg > 1.0 { 2.0 } else { 1.0 }
+        // Explicit 2nd-order Midpoint takes two evaluations per step. Any CFG > 1
+        // runs the backbone again with null conditioning at *every* evaluation.
+        (self.steps * 2) as f64 * if self.cfg > 1.0 { 2.0 } else { 1.0 }
     }
 }
 
@@ -118,12 +118,12 @@ mod tests {
         assert_eq!(
             guided,
             Quality {
-                steps: 32,
+                steps: 24,
                 cfg: 1.25
             }
         );
-        assert_eq!(b.choose(false, 150., Some(65.)).cfg, 1.);
-        assert_eq!(b.choose(false, 150., Some(65.)).steps, 32);
+        assert_eq!(b.choose(false, 150., Some(55.)).cfg, 1.);
+        assert_eq!(b.choose(false, 150., Some(55.)).steps, 24);
         assert_eq!(b.choose(false, 150., Some(25.)), BASE);
         b.record(guided, 150., 86., 66., false);
         assert_eq!(b.choose(false, 150., None), guided);
