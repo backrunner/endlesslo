@@ -12,7 +12,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
 acemusic-mlx = { path = "../../vendor/acemusic-mlx/crates/acemusic-mlx" }
-quaaudio = { git = "https://github.com/QuaDevTeam/QuaAudio.git", rev = "b5f5c3fcf366242eded57eefa9250dbc46af485e", default-features = false }
+quaaudio = { git = "https://github.com/QuaDevTeam/QuaAudio.git", rev = "dbca03e9cf297a4b74f1d6eca3f896e7a8455ec8", default-features = false }
 cpal = "0.15"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

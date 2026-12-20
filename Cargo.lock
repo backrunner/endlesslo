@@ -896,7 +896,7 @@ dependencies = [
 [[package]]
 name = "quaaudio"
 version = "0.1.0"
-source = "git+https://github.com/QuaDevTeam/QuaAudio.git?rev=b5f5c3fcf366242eded57eefa9250dbc46af485e#b5f5c3fcf366242eded57eefa9250dbc46af485e"
+source = "git+https://github.com/QuaDevTeam/QuaAudio.git?rev=dbca03e9cf297a4b74f1d6eca3f896e7a8455ec8#dbca03e9cf297a4b74f1d6eca3f896e7a8455ec8"
 
 [[package]]
 name = "quote"
